@@ -474,15 +474,15 @@
 
         function getAccountIcon(name) {
             const found = getAccountList().find(a => a.name === name);
-            return found ? found.icon : inferAccountIcon(name);
-        }
-
-        // Credit cards track cumulative credit used/owed (starting/prior used + new card spend),
-        // whereas deposit/cash accounts track available remaining money (starting - spend).
+        // Credit cards (including UPI credit cards) track cumulative credit used/owed
+        // (starting/prior used + new card spend), whereas deposit/cash accounts track
+        // available remaining money (starting - spend).
         function isCreditCardAccount(accOrName) {
             const name = typeof accOrName === 'string' ? accOrName : (accOrName?.name || '');
             const icon = typeof accOrName === 'string' ? getAccountIcon(name) : (accOrName?.icon || inferAccountIcon(name));
-            return icon === 'fa-credit-card' || /\b(credit\s*card|cc)\b/i.test(name);
+            const isExplicitDebitOrSavings = /\b(debit|savings|bank|wallet|cash)\b/i.test(name);
+            const hasCreditOrUpiCardKeyword = /\b(credit\s*card|upi\s*card|rupay\s*card|cc)\b/i.test(name);
+            return hasCreditOrUpiCardKeyword || (!isExplicitDebitOrSavings && icon === 'fa-credit-card');
         }
 
         function getAccountMetrics(accObj) {
@@ -840,7 +840,7 @@
             const prompt = `You are a smart personal finance assistant.
 Today's date is ${today}. Currently selected date in UI is ${selectedDate}. Currency is ${settings.currency}. Daily budget is ${settings.dailyBudget}.
 The user's configured accounts/payment tools are: ${accountList.join(', ')}.
-Note: For credit card accounts, "balance" means total credit used/owed (prior used + new card spend), NOT remaining cash. For savings/cash/UPI accounts, "balance" means remaining available funds.
+Note: For credit card accounts (including UPI credit cards), "balance" means total credit used/owed (prior used + new card spend), NOT remaining cash. For savings/cash/non-credit UPI accounts, "balance" means remaining available funds.
 Per-account balances (JSON): ${JSON.stringify(accountSummary)}
 Here are the user's logged expenses (JSON): ${JSON.stringify(recentExpenses)}
 
