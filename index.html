@@ -477,6 +477,45 @@
             return found ? found.icon : inferAccountIcon(name);
         }
 
+        // Credit cards track cumulative credit used/owed (starting/prior used + new card spend),
+        // whereas deposit/cash accounts track available remaining money (starting - spend).
+        function isCreditCardAccount(accOrName) {
+            const name = typeof accOrName === 'string' ? accOrName : (accOrName?.name || '');
+            const icon = typeof accOrName === 'string' ? getAccountIcon(name) : (accOrName?.icon || inferAccountIcon(name));
+            return icon === 'fa-credit-card' || /\b(credit\s*card|cc)\b/i.test(name);
+        }
+
+        function getAccountMetrics(accObj) {
+            const accName = accObj.name;
+            const baseAmount = accObj.balance || 0;
+            const spent = expenses
+                .filter(e => e.account === accName)
+                .reduce((sum, e) => sum + e.amount, 0);
+
+            if (isCreditCardAccount(accObj)) {
+                // For credit cards, the balance shown is the total credit used/owed so far.
+                const usedAmount = baseAmount + spent;
+                return {
+                    isCreditCard: true,
+                    spent,
+                    baseAmount,
+                    displayBalance: usedAmount,
+                    cashContribution: 0,
+                    creditUsedContribution: usedAmount
+                };
+            }
+
+            const remaining = baseAmount - spent;
+            return {
+                isCreditCard: false,
+                spent,
+                baseAmount,
+                displayBalance: remaining,
+                cashContribution: remaining,
+                creditUsedContribution: 0
+            };
+        }
+
         // --- App State ---
         const STORAGE_KEY = 'spendwise_expenses_v1';
         const SETTINGS_KEY = 'spendwise_settings_v1';
@@ -772,9 +811,22 @@
 
             const accountSummary = {};
             accountsData.forEach(acc => {
-                const spent = expenses.filter(e => e.account === acc.name).reduce((s, e) => s + e.amount, 0);
-                const start = acc.balance || 0;
-                accountSummary[acc.name] = { starting: start, spent, remaining: start - spent };
+                const metrics = getAccountMetrics(acc);
+                if (metrics.isCreditCard) {
+                    accountSummary[acc.name] = {
+                        type: 'credit_card',
+                        priorCreditUsed: metrics.baseAmount,
+                        newSpentLogged: metrics.spent,
+                        totalCreditUsedBalance: metrics.displayBalance
+                    };
+                } else {
+                    accountSummary[acc.name] = {
+                        type: 'cash_or_bank',
+                        startingBalance: metrics.baseAmount,
+                        spent: metrics.spent,
+                        remainingBalance: metrics.displayBalance
+                    };
+                }
             });
 
             const recentExpenses = expenses.slice(0, 150).map(e => ({
@@ -788,6 +840,7 @@
             const prompt = `You are a smart personal finance assistant.
 Today's date is ${today}. Currently selected date in UI is ${selectedDate}. Currency is ${settings.currency}. Daily budget is ${settings.dailyBudget}.
 The user's configured accounts/payment tools are: ${accountList.join(', ')}.
+Note: For credit card accounts, "balance" means total credit used/owed (prior used + new card spend), NOT remaining cash. For savings/cash/UPI accounts, "balance" means remaining available funds.
 Per-account balances (JSON): ${JSON.stringify(accountSummary)}
 Here are the user's logged expenses (JSON): ${JSON.stringify(recentExpenses)}
 
@@ -796,9 +849,9 @@ User input: "${rawText}"
 Determine the user's intent:
 1. "LOG": The user wants to record one or more new expenses.
    - Extract each item, clean up its description, assign the closest category from: ${categoryList.join(', ')}, and match the payment account to the closest option from: ${accountList.join(', ')}. If unspecified, default to "${accountList[0]}".
-2. "SET_BALANCE": The user wants to set or update the starting balance of one of their accounts.
+2. "SET_BALANCE": The user wants to set or update the starting balance (or prior credit used for a credit card) of one of their accounts.
    - Extract the matched account into "targetAccount" and the amount into "newBalance".
-3. "QUERY": The user is asking a question or requesting a report/summary about spending, categories, accounts/tools used, or remaining balances.
+3. "QUERY": The user is asking a question or requesting a report/summary about spending, categories, accounts/tools used, credit card usage, or remaining balances.
    - Calculate exact figures from the logged expenses and per-account balances above and write a clear, friendly, concise answer using ${settings.currency}.`;
 
             const payload = {
@@ -886,14 +939,16 @@ Determine the user's intent:
                 }
             }
 
-            const isQuestion = /^(how|what|show|total|summary|report|breakdown|did i|compare|which|check)/i.test(lower) || lower.includes('?') || lower.includes('balance');
+            const isQuestion = /^(how|what|show|total|summary|report|breakdown|did i|compare|which|check)/i.test(lower) || lower.includes('?') || lower.includes('balance') || lower.includes('credit');
 
             if (isQuestion) {
-                if (lower.includes('balance')) {
+                if (lower.includes('balance') || lower.includes('credit')) {
                     const lines = accountsData.map(acc => {
-                        const start = acc.balance || 0;
-                        const spent = expenses.filter(e => e.account === acc.name).reduce((s, e) => s + e.amount, 0);
-                        return `${acc.name}: ${formatMoney(start - spent)} (Start: ${formatMoney(start)}, Spent: ${formatMoney(spent)})`;
+                        const m = getAccountMetrics(acc);
+                        if (m.isCreditCard) {
+                            return `${acc.name} (Credit Used): ${formatMoney(m.displayBalance)} (Prior: ${formatMoney(m.baseAmount)}, Logged: ${formatMoney(m.spent)})`;
+                        }
+                        return `${acc.name}: ${formatMoney(m.displayBalance)} (Start: ${formatMoney(m.baseAmount)}, Spent: ${formatMoney(m.spent)})`;
                     });
                     return {
                         intent: 'QUERY',
@@ -1047,26 +1102,40 @@ Determine the user's intent:
 
             const gridEl = document.getElementById('account-balances-grid');
             gridEl.innerHTML = '';
-            let totalRemaining = 0;
+            let totalCashRemaining = 0;
+            let totalCreditUsed = 0;
 
             getAccountList().forEach(accObj => {
                 const accName = accObj.name;
-                const startBal = accObj.balance || 0;
-                const spentAcc = expenses.filter(e => e.account === accName).reduce((sum, e) => sum + e.amount, 0);
-                const remAcc = startBal - spentAcc;
-                totalRemaining += remAcc;
+                const metrics = getAccountMetrics(accObj);
+                totalCashRemaining += metrics.cashContribution;
+                totalCreditUsed += metrics.creditUsedContribution;
 
                 const card = document.createElement('button');
                 card.type = 'button';
                 const isActive = activeAccountFilter === accName;
                 card.className = `text-left p-2 rounded-xl transition border ${isActive ? 'bg-white/25 border-white/60' : 'bg-black/20 hover:bg-black/30 border-white/10'}`;
-                card.innerHTML = `
-                    <div class="flex items-center justify-between text-[10px] text-indigo-200 truncate">
-                        <span class="truncate"><i class="fa-solid ${accObj.icon} mr-1"></i>${escapeHTML(accName)}</span>
-                    </div>
-                    <p class="text-xs font-bold mt-0.5 ${remAcc < 0 ? 'text-rose-300' : 'text-white'}">${(remAcc < 0 ? '-' : '') + formatMoney(Math.abs(remAcc))}</p>
-                    <p class="text-[9px] text-indigo-200/80">Spent: ${formatMoney(spentAcc)}</p>
-                `;
+
+                if (metrics.isCreditCard) {
+                    const used = metrics.displayBalance;
+                    card.innerHTML = `
+                        <div class="flex items-center justify-between text-[10px] text-amber-200 truncate">
+                            <span class="truncate"><i class="fa-solid ${accObj.icon} mr-1"></i>${escapeHTML(accName)}</span>
+                        </div>
+                        <p class="text-xs font-bold mt-0.5 ${used > 0 ? 'text-amber-200' : 'text-white'}">${formatMoney(used)}</p>
+                        <p class="text-[9px] text-indigo-200/80">Credit Used</p>
+                    `;
+                } else {
+                    const remAcc = metrics.displayBalance;
+                    card.innerHTML = `
+                        <div class="flex items-center justify-between text-[10px] text-indigo-200 truncate">
+                            <span class="truncate"><i class="fa-solid ${accObj.icon} mr-1"></i>${escapeHTML(accName)}</span>
+                        </div>
+                        <p class="text-xs font-bold mt-0.5 ${remAcc < 0 ? 'text-rose-300' : 'text-white'}">${(remAcc < 0 ? '-' : '') + formatMoney(Math.abs(remAcc))}</p>
+                        <p class="text-[9px] text-indigo-200/80">Spent: ${formatMoney(metrics.spent)}</p>
+                    `;
+                }
+
                 card.onclick = () => {
                     activeAccountFilter = activeAccountFilter === accName ? 'ALL' : accName;
                     document.getElementById('account-filter').value = activeAccountFilter;
@@ -1076,10 +1145,28 @@ Determine the user's intent:
             });
 
             const remEl = document.getElementById('remaining-balance');
-            remEl.textContent = (totalRemaining < 0 ? '-' : '') + formatMoney(Math.abs(totalRemaining));
-            remEl.className = totalRemaining < 0
+            remEl.textContent = (totalCashRemaining < 0 ? '-' : '') + formatMoney(Math.abs(totalCashRemaining));
+            remEl.className = totalCashRemaining < 0
                 ? 'text-lg sm:text-xl font-bold text-rose-300 mt-0.5'
                 : 'text-lg sm:text-xl font-bold text-emerald-300 mt-0.5';
+
+            // Append or update a concise credit used note if any credit card has usage > 0
+            let creditNoteEl = document.getElementById('credit-used-summary');
+            if (!creditNoteEl && remEl.parentElement) {
+                creditNoteEl = document.createElement('p');
+                creditNoteEl.id = 'credit-used-summary';
+                creditNoteEl.className = 'text-[10px] text-amber-200 mt-0.5 font-medium';
+                remEl.parentElement.appendChild(creditNoteEl);
+            }
+            if (creditNoteEl) {
+                if (totalCreditUsed > 0) {
+                    creditNoteEl.textContent = `Credit Card Used: ${formatMoney(totalCreditUsed)}`;
+                    creditNoteEl.classList.remove('hidden');
+                } else {
+                    creditNoteEl.textContent = '';
+                    creditNoteEl.classList.add('hidden');
+                }
+            }
 
             const today = getTodayISO();
             const labelEl = document.getElementById('selected-date-label');
