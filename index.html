@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -474,6 +475,9 @@
 
         function getAccountIcon(name) {
             const found = getAccountList().find(a => a.name === name);
+            return found?.icon || inferAccountIcon(name);
+        }
+
         // Credit cards (including UPI credit cards) track cumulative credit used/owed
         // (starting/prior used + new card spend), whereas deposit/cash accounts track
         // available remaining money (starting - spend).
@@ -481,7 +485,7 @@
             const name = typeof accOrName === 'string' ? accOrName : (accOrName?.name || '');
             const icon = typeof accOrName === 'string' ? getAccountIcon(name) : (accOrName?.icon || inferAccountIcon(name));
             const isExplicitDebitOrSavings = /\b(debit|savings|bank|wallet|cash)\b/i.test(name);
-            const hasCreditOrUpiCardKeyword = /\b(credit\s*card|upi\s*card|rupay\s*card|cc)\b/i.test(name);
+            const hasCreditOrUpiCardKeyword = /\b(credit\s*card|upi\s*card|rupay\s*card|rupay|cc)\b/i.test(name);
             return hasCreditOrUpiCardKeyword || (!isExplicitDebitOrSavings && icon === 'fa-credit-card');
         }
 
@@ -1150,7 +1154,6 @@ Determine the user's intent:
                 ? 'text-lg sm:text-xl font-bold text-rose-300 mt-0.5'
                 : 'text-lg sm:text-xl font-bold text-emerald-300 mt-0.5';
 
-            // Append or update a concise credit used note if any credit card has usage > 0
             let creditNoteEl = document.getElementById('credit-used-summary');
             if (!creditNoteEl && remEl.parentElement) {
                 creditNoteEl = document.createElement('p');
@@ -1706,3 +1709,4 @@ Determine the user's intent:
     </script>
 </body>
 </html>
+```
